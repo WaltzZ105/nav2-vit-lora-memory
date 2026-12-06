@@ -14,7 +14,7 @@ from joint import JointPolicy, install_visual
 from memory import VISION_DIM, lora
 from prepare_release import episode_key
 from release_data import ReleaseRows
-from run import publish_best
+from run import publish_checkpoints
 
 
 class Vision(nn.Module):
@@ -132,8 +132,15 @@ class Check(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for step,sr in [(3,.25),(5,.5),(10,.25),(12,.5)]:
-                publish_best(root,step,dict(sr=sr,spl=.2),root/f'{step}.pt',{'limit':128})
-            self.assertEqual(json.loads((root/'best.json').read_text())['step'],5)
+                checkpoint = root/f'{step}.pt'
+                checkpoint.touch()
+                publish_checkpoints(root,step,dict(sr=sr,spl=.2),checkpoint,{'limit':128})
+            # Repeat an older milestone, as the controller does on resume.
+            (root/'best.pt').unlink()
+            publish_checkpoints(root,3,dict(sr=.25,spl=.2),root/'3.pt',{'limit':128})
+            for name, step in [('best',5),('last',12)]:
+                self.assertEqual(json.loads((root/f'{name}.json').read_text())['step'],step)
+                self.assertEqual((root/f'{name}.pt').resolve(), (root/f'{step}.pt').resolve())
 
 
 if __name__ == '__main__':

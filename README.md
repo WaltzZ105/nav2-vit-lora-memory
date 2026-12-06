@@ -94,26 +94,27 @@ python memory_vit/run.py "${common[@]}" --out "${RUN}-smoke" --every 3 --limit 4
 
 上面的短测会执行三个真实更新、写入断点、释放训练 GPU，再用同一断点进行四条固定 episode 的 Habitat 闭环。每卡 micro=1，四卡累计八次后更新，全局 batch 32。检查 smoke 目录中 train/train.jsonl 的 vision、language 梯度、history_frames 和 gate，以及 eval-000003/summary.json 中的 trace_verified。初始化时记忆门控为零，第一步压缩器梯度可以为零。四条 episode 只检查链路，无法用来判断策略效果。
 
-## 4. 正式训练、恢复与 best
+## 4. 正式训练、恢复与 last / best
 
 在训练环境执行。上面的 shell 数组 common 和环境变量需在同一终端定义。
 
 ```bash
-python memory_vit/run.py "${common[@]}" --out "$RUN" --every 5000 --limit 128
+python memory_vit/run.py "${common[@]}" --out "$RUN" --every 3000 --limit 128
 ```
 
-默认每 5,000 个优化器更新和最后一步保存完整可恢复断点，随后跑固定的 128 条 R2R-CE val_unseen。每次选择最多 3 个动作再观察，遇 STOP 终止，最多 220 个原子动作。SR、SPL 以 0–1 表示。评测范围取自版本化的 panel640.json。128 条为过程中选权重的小面板；最终可另跑 640 条，其中包含这 128 条。
+默认每 3,000 个优化器更新和最后一步保存完整可恢复断点，随后跑固定的 128 条 R2R-CE val_unseen。每次选择最多 3 个动作再观察，遇 STOP 终止，最多 220 个原子动作。SR、SPL 以 0–1 表示。评测范围取自版本化的 panel640.json。128 条为过程中选权重的小面板；最终可另跑 640 条，其中包含这 128 条。
 
 - train/train.jsonl 保留逐步损失、各组 LR、梯度裁剪前范数、历史帧数及门控。前 3 步、每 20 步和存档步另存各组裁剪后梯度。
 - train/step-XXXXXX/model.pt 包含视觉和语言 LoRA、Memory、双头和投影；配套 rank-*.pt 包含优化器分片及随机状态。使用原基础模型加载。
 - eval-XXXXXX/summary.json 保存 SR、SPL 等指标；同目录保存逐 episode 结果和逐决策动作、记忆帧龄。
-- best.json 总是指向当前最高 SR 对应的 model.pt。相同 SR 保留较早断点。各周期断点均保留，可独立复核。
+- `$RUN/last.pt` 指向最近一次完成闭环的权重，`$RUN/best.pt` 指向同一固定面板上 SR 最高的权重；同分保留较早一步。二者都是可直接加载的权重软链接，对应的 `last.json` 和 `best.json` 记录步数、SR、SPL 和原始断点路径。首次完整评测后生成，评测中断时保留上一次完成的选择。
+- 旧的 5,000 步间隔实验可在原输出目录切换到 3,000 步间隔。控制器先补完已有断点的待完成评测，之后从最新断点继续到下一个 3,000 的整数倍。
 - 中断后在相同资源布局（卡数和 micro）、相同数据、同一 RUN 下重复正式命令。控制器自动恢复最后完整断点；若训练已存档而评测中断，会先补该次评测。未达存档点的更新从上一个存档重做。
 
 单独用 best 跑完整 640 条：
 
 ```bash
-BEST=$(python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); print(p/json.loads((p/"best.json").read_text())["checkpoint"])' "$RUN")
+BEST="$RUN/best.pt"
 python memory_vit/evaluate.py --model "$MODEL" --joint "$BEST" --model-python "$(command -v python)" \
   --sim-python "$SIM_PY" --episodes "$EPISODES" --scenes "$SCENES" --gpus 0 1 2 3 \
   --limit 640 --hours 12 --out "$RUN/best-640"

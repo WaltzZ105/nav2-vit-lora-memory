@@ -13,17 +13,30 @@ from common import sha256, write_json
 HERE = Path(__file__).resolve().parent
 
 
-def publish_best(run, step, result, checkpoint, protocol):
-    record = run/'best.json'
-    if record.exists():
-        old = json.loads(record.read_text())
-        if old['protocol'] != protocol:
-            raise ValueError('Cannot compare different evaluation panels')
-        if result['sr'] <= old['sr']:
-            return
-    write_json(record,dict(step=step,sr=result['sr'],spl=result['spl'],protocol=protocol,
-                           checkpoint=str(checkpoint.relative_to(run))))
-    # best.json is authoritative and links directly to a committed checkpoint.
+def publish_checkpoints(run, step, result, checkpoint, protocol):
+    """Publish only completed evaluations. Replaying history must not rewind last."""
+    entry = dict(step=step, sr=result['sr'], spl=result['spl'], protocol=protocol,
+                 checkpoint=str(checkpoint.relative_to(run)))
+    for name in ('best', 'last'):
+        record = run/f'{name}.json'
+        selected = entry
+        if record.exists():
+            old = json.loads(record.read_text())
+            if old['protocol'] != protocol:
+                raise ValueError('Cannot compare different evaluation panels')
+            if name == 'last' and old['step'] > step:
+                selected = old
+            if name == 'best' and (old['sr'], -old['step']) > (entry['sr'], -step):
+                selected = old
+        weight = run/selected['checkpoint']
+        if not weight.is_file():
+            raise FileNotFoundError(weight)
+        # The JSON is authoritative. Rebuild its symlink even after a partial publication.
+        write_json(record, selected)
+        link = run/f'{name}.pt.partial'
+        link.unlink(missing_ok=True)
+        link.symlink_to(selected['checkpoint'])
+        link.replace(run/f'{name}.pt')
 
 
 def main():
@@ -33,7 +46,7 @@ def main():
     p.add_argument('--gpus',type=int,nargs='+',required=True)
     p.add_argument('--micro',type=int,default=1)
     p.add_argument('--workers',type=int,default=2)
-    p.add_argument('--every',type=int,default=5000)
+    p.add_argument('--every',type=int,default=3000)
     p.add_argument('--limit',type=int,choices=(1,2,4,128,640),default=128)
     p.add_argument('--until-step',type=int)
     args = p.parse_args()
@@ -55,16 +68,23 @@ def main():
     schedule = dict(protocol=protocol,every=args.every,world=len(args.gpus),micro=args.micro,
                     model=str(args.model.resolve()),work=str(args.work.resolve()))
     schedfile = run/'schedule.json'
-    if schedfile.exists() and json.loads(schedfile.read_text()) != schedule:
-        raise ValueError('Existing run has a different training/evaluation configuration')
+    if schedfile.exists():
+        old = json.loads(schedfile.read_text())
+        if old != schedule and not (old['every'] == 5000 and args.every == 3000
+                                    and dict(old, every=3000) == schedule):
+            raise ValueError('Existing run has a different training/evaluation configuration')
     write_json(schedfile,schedule)
     train_env = dict(os.environ,CUDA_VISIBLE_DEVICES=','.join(map(str,args.gpus)),TOKENIZERS_PARALLELISM='false')
     # Include past short-run targets so a resumed run evaluates any interrupted checkpoint before advancing.
-    milestones = set(range(args.every,stop+1,args.every)) | {stop}
-    for path in (run/'train').glob('step-*'):
-        n = int(path.name[5:])
-        if n <= stop:
-            milestones.add(n)
+    committed = {int(path.name[5:]) for path in (run/'train').glob('step-*')
+                 if path.name[5:].isdecimal() and (path/'model.pt').is_file()}
+    latest = max(committed, default=0)
+    milestones = {n for n in committed if n <= stop}
+    # Existing 5k runs can switch cadence without trying to train past steps again.
+    first = (latest // args.every + 1) * args.every
+    milestones.update(range(first, stop+1, args.every))
+    if stop > latest:
+        milestones.add(stop)
     for step in sorted(milestones):
         ck = run/'train'/f'step-{step:06d}'/'model.pt'
         if not ck.exists():
@@ -82,7 +102,7 @@ def main():
         result = json.loads((out/'summary.json').read_text())
         if not result['trace_verified'] or result['episodes'] != args.limit or result['joint'] != str(ck):
             raise ValueError('Incomplete or mismatched evaluation')
-        publish_best(run,step,result,ck,protocol)
+        publish_checkpoints(run,step,result,ck,protocol)
 
 
 if __name__ == '__main__':
