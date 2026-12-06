@@ -9,7 +9,6 @@ import sys
 import time
 
 from common import sha256, write_json
-from publish_metrics import sync
 
 HERE = Path(__file__).resolve().parent
 
@@ -104,8 +103,6 @@ def main():
         if not result['trace_verified'] or result['episodes'] != args.limit or result['joint'] != str(ck):
             raise ValueError('Incomplete or mismatched evaluation')
         publish_checkpoints(run,step,result,ck,protocol)
-        if step >= min(latest,stop):
-            sync(run)
 
 
 if __name__ == '__main__':

@@ -94,14 +94,6 @@ python memory_vit/run.py "${common[@]}" --out "${RUN}-smoke" --every 3 --limit 4
 
 上面的短测会执行三个真实更新、写入断点、释放训练 GPU，再用同一断点进行四条固定 episode 的 Habitat 闭环。每卡 micro=1，四卡累计八次后更新，全局 batch 32。检查 smoke 目录中 train/train.jsonl 的 vision、language 梯度、history_frames 和 gate，以及 eval-000003/summary.json 中的 trace_verified。初始化时记忆门控为零，第一步压缩器梯度可以为零。四条 episode 只检查链路，无法用来判断策略效果。
 
-## 在线查看训练指标
-
-[打开实时结果页](https://github.com/WaltzZ105/nav2-vit-lora-memory/tree/results)。每次完成闭环，原启动命令都会自动更新本轮实验的表格。打开 `val128-…md` 看正式训练；`val4-…md` 等是短测。每行显示步数、成功条数、SR 和 SPL，页首显示 last 和 best。同一输出目录续训沿用同一张表；首次上传成功后，日志中的 `METRICS_PUBLISHED` 和 `$RUN/github-metrics.json` 提供该表的直达链接。
-
-训练机上的 Git 需要使用**接手方自己的 GitHub 账号**并对本仓库有写权限。仓库所有者先给该账号协作者权限，对方接受邀请。按本文的 HTTPS 克隆方式，可在训练机上运行一次 `gh auth login`（选择 GitHub.com 和 HTTPS）和 `gh auth setup-git`；已经配置好 Git HTTPS 写权限或用已授权 SSH 地址克隆的机器可直接开跑。只有汇总数字和随机生成的实验编号会发布到公开的 results 分支。
-
-上传失败时日志会显示 `METRICS_PENDING`，训练继续，下次闭环会补传全部已完成的结果。如果最后一次上传失败，恢复网络或授权后运行 `python memory_vit/publish_metrics.py --out "$RUN"` 即可补传。已启动的旧版控制器会在下次重启后使用新逻辑；也可以在另一终端用新版补传命令同步现有结果。
-
 ## 4. 正式训练、恢复与 last / best
 
 在训练环境执行。上面的 shell 数组 common 和环境变量需在同一终端定义。
